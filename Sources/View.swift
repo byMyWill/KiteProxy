@@ -1,0 +1,232 @@
+import SwiftUI
+
+let ocean=Color(red:0.035,green:0.40,blue:0.84)
+let sea=Color(red:0,green:0.58,blue:0.48)
+let dim=Color.secondary
+let paper=Color(nsColor:.controlBackgroundColor)
+let surface=Color(nsColor:.windowBackgroundColor)
+struct Mark:View {
+    var body:some View {
+        Image(systemName:"paperplane.fill").font(.system(size:21,weight:.semibold)).foregroundStyle(.white)
+            .frame(width:42,height:42).background(LinearGradient(colors:[.cyan,ocean],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:13))
+    }
+}
+struct StatusDot:View{
+    let active:Bool
+    var body:some View{Circle().fill(active ? sea:.orange).frame(width:8,height:8).padding(4).background((active ? sea:Color.orange).opacity(0.10),in:Circle())}
+}
+struct Flat:ButtonStyle {
+    var accent=false
+    func makeBody(configuration:Configuration)->some View{Face(config:configuration,accent:accent)}
+    struct Face:View {
+        let config:Configuration;let accent:Bool
+        @Environment(\.isEnabled) var enabled
+        var body:some View{config.label.font(.system(size:12,weight:.medium)).padding(.horizontal,12).frame(height:30)
+            .foregroundStyle(accent ? Color.white:Color.primary)
+            .background(accent ? ocean:Color.primary.opacity(0.065),in:RoundedRectangle(cornerRadius:8))
+            .opacity(!enabled ? 0.42:config.isPressed ? 0.68:1)}
+    }
+}
+struct MainScreen:View{
+    @ObservedObject var m:Model
+    var body:some View{
+        HStack(spacing:0){
+            sidebar.frame(width:185)
+            Divider()
+            VStack(spacing:0){
+                top.padding(.bottom,16)
+                if m.screen==0{dashboard}else if m.screen==1{subscriptions}else{preferences}
+                Spacer(minLength:0)
+                footer
+            }.padding(.horizontal,24).padding(.top,18).background(paper)
+        }.frame(minWidth:936,minHeight:625).background(surface).tint(ocean)
+    }
+    var sidebar:some View{
+        VStack(alignment:.leading,spacing:6){
+            HStack(spacing:11){Mark();VStack(alignment:.leading,spacing:1){Text("轻舟").font(.title2.bold());Text("KITE PROXY").font(.system(size:9,weight:.semibold)).tracking(1.7).foregroundStyle(dim)}}.padding(.horizontal,7).padding(.bottom,27)
+            ForEach(0..<3,id:\.self){idx in
+                Button{m.screen=idx}label:{
+                    HStack(spacing:11){Image(systemName:["square.grid.2x2","tray.full","slider.horizontal.3"][idx]).frame(width:17)
+                        Text(["节点概览","我的订阅","连接设置"][idx]);Spacer()
+                    }.font(.system(size:14,weight:.medium)).padding(.horizontal,13).frame(height:38)
+                    .background(idx==m.screen ? ocean.opacity(0.12):Color.clear,in:RoundedRectangle(cornerRadius:9))
+                    .foregroundStyle(idx==m.screen ? ocean:Color.primary).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            Spacer()
+            Group{
+                Text("本地代理").font(.caption).foregroundStyle(dim)
+                Text("127.0.0.1:17897").font(.system(size:12,design:.monospaced)).textSelection(.enabled)
+                Divider().padding(.vertical,7)
+                HStack{StatusDot(active:m.online);Text(m.online ? "内核运行中":"内核未就绪").font(.callout)}
+                Text(m.mine ? "正在代理当前网络":m.hasCopy ? "有待恢复的代理设置":"独立运行 · 未接管系统").font(.caption).foregroundStyle(dim)
+            }.padding(.horizontal,8)
+            Button(m.hasCopy ? "恢复原代理":m.online ? "接管系统代理":"重试启动"){
+                if !m.online && !m.hasCopy{m.send("start")}else{m.route()}
+            }.buttonStyle(Flat(accent:m.hasCopy)).disabled(m.busy && !m.hasCopy).padding(.top,7).padding(.leading,7)
+        }.padding(.horizontal,14).padding(.top,25).padding(.bottom,22)
+    }
+    var top:some View{
+        HStack{
+            VStack(alignment:.leading,spacing:4){
+                Text(["节点概览","我的订阅","连接设置"][m.screen]).font(.system(size:23,weight:.bold))
+                Text("\(m.profile?.title ?? "本机")  ·  \(m.lines.count) 个节点  ·  \(m.profile?.rules ?? 0) 条规则").font(.callout).foregroundStyle(dim)
+            }
+            Spacer()
+            Picker("代理模式",selection:Binding(get:{m.s.mode ?? "rule"},set:{m.change("mode",$0)})){
+                Text("规则").tag("rule");Text("全局").tag("global");Text("直连").tag("direct")
+            }.pickerStyle(.segmented).labelsHidden().frame(width:198).disabled(!m.online || m.busy)
+        }
+    }
+    func metric(_ label:String,_ value:String)->some View {
+        VStack(alignment:.leading,spacing:6){Text(label).font(.system(size:11)).foregroundStyle(.white.opacity(0.72));Text(value).font(.system(size:16,weight:.semibold,design:.rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)}
+    }
+    var banner:some View{
+        ZStack{
+            LinearGradient(colors:[Color(red:0.055,green:0.135,blue:0.28),Color(red:0.06,green:0.31,blue:0.54),Color(red:0.025,green:0.45,blue:0.56)],startPoint:.leading,endPoint:.trailing)
+            Canvas { context,size in
+                for n in 0..<22{
+                    var p=Path()
+                    let k=CGFloat(n)*4
+                    p.move(to:CGPoint(x:size.width*0.39,y:size.height+30+k))
+                    p.addCurve(to:CGPoint(x:size.width+10,y:12-k),control1:CGPoint(x:size.width*0.72,y:-70+k),control2:CGPoint(x:size.width*0.77,y:180+k))
+                    context.stroke(p,with:.color(Color.cyan.opacity(0.15)),lineWidth:0.7)
+                }
+            }.accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:13){
+                HStack{
+                    Text(m.s.mode=="direct" ? "当前为直连模式":m.mine ? "正在使用":"轻舟所选节点").font(.system(size:12)).foregroundStyle(.white.opacity(0.8))
+                    Spacer()
+                    Button{m.send("single")}label:{Label("测当前节点",systemImage:"scope").font(.system(size:11,weight:.medium)).padding(.horizontal,10).padding(.vertical,6).background(.white.opacity(0.15),in:Capsule())}.buttonStyle(.plain).disabled(m.busy || !m.online)
+                }
+                HStack(alignment:.bottom,spacing:12){
+                    VStack(alignment:.leading,spacing:4){
+                        Text(m.current.map{"\($0.flag)  \($0.label)"} ?? "等待内核").font(.system(size:22,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                        Text((m.current?.kind ?? "MIHOMO")+"   ·   "+(m.current.map{String(format:"%.1f× 流量",$0.cost)} ?? "本地运行")).font(.system(size:11,weight:.medium)).foregroundStyle(.white.opacity(0.72))
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    metric("首字节",m.current?.latency ?? "—").frame(width:90,alignment:.leading)
+                    metric("下载 MiB/s",m.current?.speed ?? "—").frame(width:90,alignment:.leading)
+                    metric("综合评分",m.current?.score.map{String($0)} ?? "—").frame(width:68,alignment:.leading)
+                }
+            }.padding(.horizontal,20).padding(.bottom,5).foregroundStyle(.white)
+        }.frame(height:126).clipShape(RoundedRectangle(cornerRadius:16))
+    }
+    var dashboard:some View{
+        VStack(spacing:0){
+            banner
+            HStack(spacing:7){
+                Image(systemName:"sparkles").foregroundStyle(ocean)
+                if let w=m.winner {
+                    Text("推荐  \(w.label)  ·  \(w.score ?? 0) 分").lineLimit(1)
+                    if w.name != m.s.selected {Button("选用"){m.change("select",w.name)}.buttonStyle(.link).disabled(m.busy || !m.online)}
+                }else{
+                    Text(m.busy ? "正在处理，请稍候":"测速后推荐近期表现较好的节点，不自动切换").foregroundStyle(dim).lineLimit(1).minimumScaleFactor(0.75)
+                }
+                Spacer()
+                if m.busy{ProgressView().controlSize(.small);if ["test","single"].contains(m.task){Button("停止测速"){m.send("cancel")}.buttonStyle(Flat())}}
+                else{Button{m.send("test")}label:{Label("智能测速",systemImage:"speedometer")}.buttonStyle(Flat(accent:true)).disabled(!m.online).help("全部节点轻测，最多 6 个节点分别下载 1 MiB 样本")}
+            }.font(.callout).frame(height:52)
+            Divider()
+            HStack(spacing:12){
+                Text("节点列表").font(.system(size:15,weight:.semibold))
+                Spacer()
+                HStack(spacing:5){Image(systemName:"magnifyingglass").foregroundStyle(dim);TextField("搜索节点或协议",text:$m.query).textFieldStyle(.plain)
+                    if !m.query.isEmpty{Button{m.query=""}label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain)}
+                }.padding(.horizontal,9).frame(width:186,height:28).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
+                Picker("排序",selection:$m.sort){
+                    Text("综合优先").tag(0);Text("响应最快").tag(1);Text("下载最快").tag(2);Text("倍率最低").tag(3)
+                }.labelsHidden().frame(width:107)
+            }.frame(height:52)
+            HStack(spacing:8){
+                Text("地区与节点").frame(maxWidth:.infinity,alignment:.leading)
+                ForEach(["倍率","首字节","MiB/s","GPT","评分","操作"],id:\.self){label in
+                    Text(label).frame(width:width(label))
+                }
+            }.font(.caption).foregroundStyle(dim).padding(.horizontal,12).padding(.trailing,16).frame(height:30).background(Color.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:7))
+            ScrollView{
+                LazyVStack(spacing:1){
+                    ForEach(m.visible){l in line(l)}
+                    if m.visible.isEmpty {Text(m.lines.isEmpty ? m.s.message:"没有匹配的节点").foregroundStyle(dim).padding(.top,32)}
+                }
+            }
+        }
+    }
+    func width(_ key:String)->CGFloat{["倍率":52,"首字节":82,"MiB/s":70,"GPT":60,"评分":54,"操作":85][key] ?? 60}
+    func line(_ n:Line)->some View{
+        let isOn=n.name==m.s.selected
+        return HStack(spacing:8){
+            Text(n.flag).font(.system(size:19))
+            VStack(alignment:.leading,spacing:2){
+                Text(n.label).font(.system(size:13,weight:.medium)).lineLimit(1)
+                HStack(spacing:7){Text(n.kind);if let stamp=n.stamp{Text(Date(timeIntervalSince1970:stamp),style:.time);if !n.fresh{Text("已过期")}}}.font(.system(size:10)).foregroundStyle(dim)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            Text(String(format:"%g×",n.cost)).foregroundStyle(dim).frame(width:width("倍率"))
+            Text(n.latency).frame(width:width("首字节")).foregroundStyle(n.ms==0 ? .orange:Color.primary)
+            Text(n.speed).frame(width:width("MiB/s"))
+            Text(n.ai.map{$0 ? "可达":"未确认"} ?? "—").frame(width:width("GPT")).foregroundStyle(n.ai==true ? sea:dim)
+            Text(n.score.map{String($0)} ?? "—").fontWeight(.semibold).foregroundStyle((n.score ?? 0)>=75 ? sea:dim).frame(width:width("评分"))
+            HStack(spacing:10){
+                Button {m.send("single",n.name)}label:{Image(systemName:"speedometer")}.buttonStyle(.plain).foregroundStyle(dim).help("单独深测此节点，不切换主线路").disabled(m.busy || !m.online)
+                if isOn {Text("已选").fontWeight(.medium).foregroundStyle(ocean)}
+                else {Button("选择"){m.change("select",n.name)}.buttonStyle(.link).disabled(m.busy || !m.online)}
+            }.frame(width:width("操作"))
+        }.font(.system(size:12)).monospacedDigit().padding(.horizontal,12).frame(height:50)
+         .background(isOn ? ocean.opacity(0.075):Color.clear,in:RoundedRectangle(cornerRadius:8))
+         .overlay(alignment:.bottom){Divider().opacity(isOn ? 0:0.48)}
+         .help(n.name+(n.attempts.map{"  ·  \(n.ok ?? 0)/\($0) 次成功  ·  极差 \(n.jitter ?? 0) ms"} ?? ""))
+    }
+    var footer:some View{
+        VStack(spacing:0){
+            Divider()
+            HStack(spacing:6){Image(systemName:m.error.isEmpty ? "info.circle":"exclamationmark.triangle").foregroundStyle(m.error.isEmpty ? dim:.orange)
+                Text(m.error.isEmpty ? m.s.message:m.error).font(.callout).lineLimit(2).id(m.s.message+m.error)
+                Spacer()
+                Text("轻舟  0.1").font(.caption).foregroundStyle(dim)
+            }.frame(minHeight:44)
+        }
+    }
+    func date(_ t:Double)->String{t>0 ? Date(timeIntervalSince1970:t).formatted(date:.numeric,time:.omitted):"未提供"}
+    var subscriptions:some View{
+        ScrollView{
+            VStack(alignment:.leading,spacing:16){
+                ForEach(m.s.profiles ?? []){p in
+                    VStack(alignment:.leading,spacing:14){
+                        HStack{Text(p.title).font(.headline);Text("\(p.count) 节点  /  \(p.rules) 条规则").foregroundStyle(dim);Spacer()
+                            if m.s.active==p.id {
+                                Text("当前").foregroundStyle(sea)
+                                Button("更新订阅"){if m.confirm("更新当前订阅？","通过原订阅地址直连下载。将保留本地前置规则，重载会短暂中断轻舟连接。","更新"){m.send("refresh")}}.buttonStyle(Flat())
+                            }else{Button("启用订阅"){m.change("switch",p.id)}.buttonStyle(Flat())}
+                        }
+                        if p.total>0{
+                            ProgressView(value:min(1,p.used/p.total)).tint(sea)
+                            HStack{Text(String(format:"已用 %.2f / %.1f GiB",p.used/1073741824,p.total/1073741824));Spacer();Text("到期  "+date(p.expiry))}.font(.callout).foregroundStyle(dim)
+                        }
+                        Text("订阅信息更新于 "+date(p.updated)).font(.caption).foregroundStyle(dim)
+                    }.padding(18).background(surface,in:RoundedRectangle(cornerRadius:14))
+                }
+                Text("订阅信息来自本机副本。流量与到期日期为上次更新时的记录。").foregroundStyle(dim)
+                Button("从 Clash Verge 重新导入…"){
+                    if m.confirm("重新导入当前配置？","将以 Clash Verge 的订阅、规则和所选节点替换轻舟本地配置。会备份上一份配置，不修改原客户端。","导入"){m.send("import")}
+                }.buttonStyle(Flat())
+            }.disabled(m.busy || !m.online || m.hasCopy)
+            if m.hasCopy{Text("更新或切换订阅前请先恢复原代理。").foregroundStyle(.orange)}
+        }
+    }
+    var preferences:some View{
+        ScrollView{
+            VStack(alignment:.leading,spacing:16){
+                section("network","连接验证","通过轻舟的 17897 端口向四个站点发送不带登录信息的 HTTPS 请求。显示首字节时间，HTTP 4xx 表示已连接但站点拒绝该请求。")
+                HStack{Button("验证线路"){m.send("check")}.buttonStyle(Flat(accent:true)).disabled(!m.online || m.busy);Text(m.s.health ?? "").font(.callout).fixedSize(horizontal:false,vertical:true).id(m.s.health)}
+                Divider()
+                section("shield.lefthalf.filled","代理与恢复","轻舟默认独立运行。接管时只调整当前网络服务，并保留原有例外列表。正常退出会尝试恢复。异常退出后请重新打开轻舟并点击「恢复原代理」。不要同时使用两个客户端的系统代理开关。")
+                section("gauge.with.dots.needle.50percent","如何解读测速","轻测为一次 HTTPS 首字节时间。每行测速图标可独立深测该节点。深测覆盖响应最快的 5 个候选和当前节点，取三次响应的中位数，分别测试 ChatGPT 首页和 1 MiB 样本下载。每轮最多约 6 MiB 下载样本，另计请求开销与套餐倍率。")
+                Text("评分权重为请求成功率 40%、首字节 20%、响应波动 10%、样本下载 15%、GPT 可达性 15%。这是短时估计，非带宽上限或账号可用性。推荐结果保留 30 分钟。").font(.callout).foregroundStyle(dim)
+                Divider()
+                Text("仅监听本机  ·  TUN 关闭  ·  订阅与测试记录保存在本机").foregroundStyle(dim)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
+    func section(_ icon:String,_ title:String,_ content:String)->some View{
+        VStack(alignment:.leading,spacing:8){Label(title,systemImage:icon).font(.headline);Text(content).foregroundStyle(dim).lineSpacing(4).fixedSize(horizontal:false,vertical:true)}
+    }
+}
