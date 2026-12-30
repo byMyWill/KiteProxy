@@ -1,7 +1,6 @@
 import Foundation
 import SystemConfiguration
 import Security
-import AppKit
 
 struct Notice: LocalizedError {
     let message: String
@@ -10,74 +9,91 @@ struct Notice: LocalizedError {
 }
 
 enum SystemRoute {
-    static let base=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/KiteProxy")
-    static let file=base.appendingPathComponent("restore.plist")
-    static let port=17897
-    static let prefixes=["HTTP","HTTPS","SOCKS"]
-    static var hasCopy: Bool { FileManager.default.fileExists(atPath:file.path) }
-    static var active:Bool {
-        guard let d=SCDynamicStoreCopyProxies(nil) as? [String:Any] else{return false}
-        return ours(d)
+    static let port = 17897
+    static let prefixes = ["HTTP", "HTTPS", "SOCKS"]
+    // Keep only the service identifier. Never save or replay another client's proxy settings.
+    static let marker = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/KiteProxy/network-service")
+    static var owner: String? { try? String(contentsOf: marker, encoding: .utf8) }
+    static var active: Bool {
+        guard let d = SCDynamicStoreCopyProxies(nil) as? [String:Any] else { return false }
+        return prefixes.allSatisfy { pointsHere(d, $0) }
     }
-    static func ours(_ d:[String:Any])->Bool {
-        prefixes.allSatisfy { (d[$0+"Enable"] as? Int)==1 && (d[$0+"Proxy"] as? String)=="127.0.0.1" && (d[$0+"Port"] as? Int)==port }
+    static func pointsHere(_ d:[String:Any], _ key:String) -> Bool {
+        (d[key+"Enable"] as? Int) == 1 && (d[key+"Proxy"] as? String) == "127.0.0.1"
+            && (d[key+"Port"] as? Int) == port
     }
-    static func routed(_ d:[String:Any])->[String:Any] {
-        var v=d
-        for k in prefixes {
-            v[k+"Enable"]=1;v[k+"Proxy"]="127.0.0.1";v[k+"Port"]=port
-        }
-        if v["ExceptionsList"] == nil {v["ExceptionsList"]=["localhost","127.0.0.1","*.local","10.0.0.0/8","192.168.0.0/16","172.16.0.0/12"]}
-        return v
-    }
-    static func restoreFields(current:[String:Any],before:[String:Any])->[String:Any] {
-        var out=current
-        let keys = prefixes.flatMap{p in ["Enable","Proxy","Port"].map{p+$0}}
-        for k in keys {out[k]=before[k]}
-        if before["ExceptionsList"]==nil, current["ExceptionsList"] as? [String] == routed(before)["ExceptionsList"] as? [String] {out["ExceptionsList"]=nil}
-        return out
-    }
-    static func write(enable:Bool) throws {
-        guard enable != hasCopy else{throw Notice("检测到待恢复设置，请先恢复原代理")}
-        var auth:AuthorizationRef?
-        guard AuthorizationCreate(nil,nil,[],&auth)==errAuthorizationSuccess,let auth else {throw Notice("未能创建系统授权")}
-        defer {AuthorizationFree(auth,[])}
-        guard let prefs=SCPreferencesCreateWithAuthorization(nil,"KiteProxy" as CFString,nil,auth),
-              SCPreferencesLock(prefs,false) else{throw Notice("未获授权或网络设置正被使用")}
-        defer{SCPreferencesUnlock(prefs)}
-        var id:String
-        var backup:[String:Any]=[:]
+    static func settings(_ old:[String:Any], enable:Bool) throws -> [String:Any] {
+        var next = old
         if enable {
-            guard let store=SCDynamicStoreCreate(nil,"KiteProxy" as CFString,nil,nil),
-                  let ipv4=SCDynamicStoreCopyValue(store,"State:/Network/Global/IPv4" as CFString) as? [String:Any],
-                  let service=ipv4["PrimaryService"] as? String else{throw Notice("未找到当前网络服务")}
-            id=service
-        } else {
-            guard let saved=NSDictionary(contentsOf:file) as? [String:Any],let service=saved["id"] as? String,
-                  let prev=saved["before"] as? [String:Any] else{throw Notice("未找到有效的恢复记录")}
-            id=service;backup=prev
+            guard old["ProxyAutoConfigEnable"] as? Int != 1,
+                  old["ProxyAutoDiscoveryEnable"] as? Int != 1,
+                  !prefixes.contains(where: { old[$0+"Enable"] as? Int == 1 && !pointsHere(old, $0) })
+            else { throw Notice("当前网络已有其他代理、PAC 或自动发现，未覆盖") }
         }
-        guard let service=SCNetworkServiceCopy(prefs,id as CFString),
-              let proto=SCNetworkServiceCopyProtocol(service,kSCNetworkProtocolTypeProxies),SCNetworkProtocolGetEnabled(proto) else{throw Notice("该网络服务不可编辑")}
-        let old=SCNetworkProtocolGetConfiguration(proto) as? [String:Any] ?? [:]
-        if enable {
-            guard !ours(old), (old["ProxyAutoConfigEnable"] as? Int) != 1, (old["ProxyAutoDiscoveryEnable"] as? Int) != 1 else{throw Notice("检测到 PAC、自动发现或已有轻舟代理，未覆盖")}
-            let saved=["id":id,"before":old] as [String:Any]
-            try PropertyListSerialization.data(fromPropertyList:saved,format:.binary,options:0).write(to:file,options:.atomic)
-        } else if !ours(old) {
-            let pointsHere=prefixes.contains {old[$0+"Proxy"] as? String == "127.0.0.1" && old[$0+"Port"] as? Int == port && old[$0+"Enable"] as? Int == 1}
-            guard !pointsHere else{throw Notice("代理被外部部分更改，请先核对系统网络设置")}
-            try FileManager.default.removeItem(at:file);return
+        for key in prefixes {
+            if enable {
+                next[key+"Enable"] = 1
+                next[key+"Proxy"] = "127.0.0.1"
+                next[key+"Port"] = port
+            } else if pointsHere(old, key) {
+                next[key+"Enable"] = 0
+                next[key+"Proxy"] = nil
+                next[key+"Port"] = nil
+            }
         }
-        let next=enable ? routed(old) : restoreFields(current:old,before:backup)
-        guard SCNetworkProtocolSetConfiguration(proto,next as CFDictionary),SCPreferencesCommitChanges(prefs) else{
-            if enable {try? FileManager.default.removeItem(at:file)}
-            throw Notice("写入失败，请核对 macOS 网络授权")
+        return next
+    }
+    static func primary() throws -> String {
+        guard let store = SCDynamicStoreCreate(nil,"KiteProxy" as CFString,nil,nil) else {
+            throw Notice("无法读取当前网络")
         }
-        if !SCPreferencesApplyChanges(prefs) {
-            if SCNetworkProtocolSetConfiguration(proto,old as CFDictionary), SCPreferencesCommitChanges(prefs),SCPreferencesApplyChanges(prefs),enable {try? FileManager.default.removeItem(at:file)}
-            throw Notice("系统未应用变更，请核对网络设置")
+        for family in ["IPv4","IPv6"] {
+            let key = "State:/Network/Global/" + family
+            if let state = SCDynamicStoreCopyValue(store,key as CFString) as? [String:Any],
+               let id = state["PrimaryService"] as? String { return id }
         }
-        if !enable {try FileManager.default.removeItem(at:file)}
+        throw Notice("未找到主网络服务，请连接网络后重试")
+    }
+    static func write(enable: Bool) throws {
+        let previous = owner
+        let target = enable ? try primary() : nil
+        if previous == nil && target == nil { return }
+        var auth: AuthorizationRef?
+        guard AuthorizationCreate(nil,nil,[],&auth) == errAuthorizationSuccess, let auth else {
+            throw Notice("未能创建系统授权")
+        }
+        defer { AuthorizationFree(auth,[]) }
+        guard let prefs = SCPreferencesCreateWithAuthorization(nil,"KiteProxy" as CFString,nil,auth),
+              SCPreferencesLock(prefs,false) else { throw Notice("未获授权或网络设置正被使用") }
+        defer { SCPreferencesUnlock(prefs) }
+        var changes: [(SCNetworkProtocol,[String:Any],[String:Any])] = []
+        for id in Set([previous,target].compactMap { $0 }) {
+            guard let service = SCNetworkServiceCopy(prefs,id as CFString) else {
+                if id != target { continue }
+                throw Notice("当前网络服务不可用")
+            }
+            guard let proto = SCNetworkServiceCopyProtocol(service,kSCNetworkProtocolTypeProxies),
+                  SCNetworkProtocolGetEnabled(proto) else { throw Notice("网络代理不可编辑") }
+            let old = SCNetworkProtocolGetConfiguration(proto) as? [String:Any] ?? [:]
+            let next = try settings(old,enable:id == target)
+            changes.append((proto,old,next))
+        }
+        // Commit the old service's cleanup and new service's enablement together.
+        for (proto,_,next) in changes {
+            guard SCNetworkProtocolSetConfiguration(proto,next as CFDictionary) else {
+                throw Notice("代理设置写入失败")
+            }
+        }
+        if let target { try target.write(to:marker,atomically:true,encoding:.utf8) }
+        guard SCPreferencesCommitChanges(prefs), SCPreferencesApplyChanges(prefs) else {
+            for (proto,old,_) in changes { SCNetworkProtocolSetConfiguration(proto,old as CFDictionary) }
+            if SCPreferencesCommitChanges(prefs), SCPreferencesApplyChanges(prefs), enable {
+                if let previous { try previous.write(to:marker,atomically:true,encoding:.utf8) }
+                else { try? FileManager.default.removeItem(at:marker) }
+            }
+            throw Notice("未能应用代理设置，请核对 macOS 网络授权和端口 17897")
+        }
+        if !enable { try FileManager.default.removeItem(at:marker) }
     }
 }

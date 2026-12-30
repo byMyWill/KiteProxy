@@ -37,12 +37,14 @@ final class Delegate:NSObject,NSApplicationDelegate,NSMenuDelegate,NSWindowDeleg
         menu.addItem(.separator())
         menu.addItem(withTitle:"显示窗口",action:#selector(show),keyEquivalent:"").target=self
         if model.online && !model.busy{menu.addItem(withTitle:"智能测速",action:#selector(test),keyEquivalent:"").target=self}
-        if model.hasCopy || (model.online && !model.busy){menu.addItem(withTitle:model.hasCopy ? "恢复原代理…":"接管系统代理…",action:#selector(route),keyEquivalent:"").target=self}
+        if model.profile != nil && !model.busy {menu.addItem(withTitle:"刷新网络",action:#selector(refresh),keyEquivalent:"r").target=self}
+        if model.managed || (model.online && !model.busy){menu.addItem(withTitle:model.managed ? "关闭系统代理":"开启系统代理…",action:#selector(route),keyEquivalent:"").target=self}
         menu.addItem(.separator())
         menu.addItem(withTitle:"退出轻舟",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
     }
     @objc func show(){NSApp.activate(ignoringOtherApps:true);win.makeKeyAndOrderFront(nil)}
     @objc func test(){show();model.screen=0;model.send("test")}
+    @objc func refresh(){model.resetNetwork()}
     @objc func route(){show();model.route()}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{show();return true}
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply{

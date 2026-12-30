@@ -21,12 +21,18 @@ struct Profile:Decodable,Identifiable {
 }
 struct Overview:Decodable {
     var online:Bool?;var busy:Bool?;var mode:String?;var active:String?;var selected:String?;var health:String?
+    var custom:String?;var builtins:[String]?
     var rows:[Line]?;var profiles:[Profile]?;var message:String="正在连接本地内核…"
 }
 final class Model: ObservableObject {
     @Published var s=Overview()
     @Published var mine=SystemRoute.active
-    @Published var hasCopy=SystemRoute.hasCopy
+    @Published var managed=false
+    @Published var subscriptionURL=""
+    @Published var subscriptionName=""
+    @Published var draft=""
+    private var ready=false
+    private var resetting=false
     @Published var task=""
     @Published var query=""
     @Published var sort=0
@@ -59,16 +65,17 @@ final class Model: ObservableObject {
     func launch(){
         if process.isRunning{return}
         process=Process();input=Pipe();output=Pipe()
-        guard let path=Bundle.main.path(forResource:"bridge",ofType:"py") else {error="缺少本地管理程序";return}
-        process.executableURL=URL(fileURLWithPath:"/usr/bin/python3");process.arguments=["-IBS",path]
+        guard let path=Bundle.main.url(forAuxiliaryExecutable:"KiteBridge") else {error="缺少本地管理程序";return}
+        process.executableURL=path
         process.standardInput=input;process.standardOutput=output;process.standardError=FileHandle.nullDevice
         process.currentDirectoryURL=URL(fileURLWithPath:"/tmp")
         process.terminationHandler={ [weak self] _ in DispatchQueue.main.async {
             guard let self,!self.quitting else{return}
-            self.s.online=false;self.waiting=false;self.s.busy=false;self.error="管理进程已停止，请重启应用或恢复代理"
-            if SystemRoute.hasCopy {self.restore()}
+            self.s.online=false;self.waiting=false;self.s.busy=false;self.error="管理进程已停止，请重试启动"
+            if self.managed {self.disableProxy()}
+            self.s.profiles=nil;self.s.active=nil;self.resetting=false
         }}
-        do{try process.run()}catch{self.error="未能启动本机 Python 3，请检查命令行工具";return}
+        do{try process.run(); waiting=true; error=""}catch{self.error="内置管理程序启动失败，请重新安装应用";return}
         let stream=output.fileHandleForReading
         DispatchQueue.global(qos:.userInitiated).async{[weak self] in
             var buf=Data()
@@ -82,7 +89,7 @@ final class Model: ObservableObject {
                     DispatchQueue.main.async {
                         guard let self else{return}
                         self.waiting=false
-                        if let snap {self.s=snap;if snap.online==false && snap.busy != true && SystemRoute.hasCopy {self.restore()}}
+                        if let snap {self.receive(snap)}
                         else{self.error="状态数据异常"}
                     }
                 }
@@ -97,7 +104,7 @@ final class Model: ObservableObject {
         }
     }
     func send(_ action:String,_ value:String=""){
-        guard process.isRunning else{if action=="start"{launch()};return}
+        guard process.isRunning else{ready=false;launch();return}
         if busy && !["cancel","quit"].contains(action){return}
         if action != "quit" {waiting=true;error="";if action != "cancel" {task=action}}
         do{
@@ -109,24 +116,56 @@ final class Model: ObservableObject {
         let alert=NSAlert();alert.messageText=title;alert.informativeText=text;alert.addButton(withTitle:button);alert.addButton(withTitle:"取消")
         return alert.runModal() == .alertFirstButtonReturn
     }
+    func receive(_ snap:Overview) {
+        let previous=s.active
+        s=snap
+        if !ready, let profiles=snap.profiles {
+            ready=true
+            managed=SystemRoute.owner != nil
+            draft=snap.custom ?? ""
+            if profiles.isEmpty {screen=1}
+        }
+        if previous != snap.active {query=""}
+        guard snap.busy != true else{return}
+        if task=="add", snap.active != nil, snap.active != originalID {
+            subscriptionURL="";subscriptionName="";screen=0
+        }
+        if snap.profiles?.isEmpty==true && task=="remove" {screen=1}
+        if managed && !online {disableProxy()}
+        else if resetting && managed && online {applyProxy(true)}
+        resetting=false
+        task=""
+    }
+    private var originalID:String?
+    func addSubscription(){
+        let input=["title":subscriptionName,"url":subscriptionURL]
+        guard let data=try? JSONEncoder().encode(input) else{return}
+        originalID=s.active
+        send("add",String(decoding:data,as:UTF8.self))
+    }
+    func resetNetwork(){
+        guard !busy else{return}
+        resetting=true
+        send("reset")
+    }
     func route(){
-        if hasCopy {
-            if confirm("恢复原来的系统代理？","恢复接管前的网络设置。如果当时使用 Clash Verge，请确保它仍在运行。","恢复"){restore()}
-        }else if online && !busy && confirm("让轻舟接管当前网络？","当前网络服务的 HTTP、HTTPS 和 SOCKS 代理将改为 127.0.0.1:17897。现有连接可能短暂重连。建议先验证线路并保留原客户端运行，退出轻舟时将尝试恢复原设置。","接管"){
-            do{try SystemRoute.write(enable:true);error=""}catch{self.error=error.localizedDescription}
-            mine=SystemRoute.active;hasCopy=SystemRoute.hasCopy
+        if managed {disableProxy()}
+        else if online && !busy && confirm("开启系统代理？","将当前网络的 HTTP、HTTPS、SOCKS 指向 127.0.0.1:17897。刷新网络时会将轻舟代理切换到当前主网络。退出时只关闭轻舟的代理。","开启"){
+            applyProxy(true)
         }
     }
-    func restore(){
-        do{try SystemRoute.write(enable:false);error=""}catch{self.error=error.localizedDescription}
-        mine=SystemRoute.active;hasCopy=SystemRoute.hasCopy
+    func applyProxy(_ enable:Bool){
+        do{try SystemRoute.write(enable:enable);error=""}catch{self.error=error.localizedDescription}
+        mine=SystemRoute.active
+        managed=SystemRoute.owner != nil
     }
+    func disableProxy(){applyProxy(false)}
     func change(_ a:String,_ v:String){
         if mine && !confirm("切换当前网络线路？","新连接将使用所选线路，个别连接可能需要重连。","切换"){return}
         send(a,v)
     }
     func shutdown()->Bool{
-        if hasCopy {restore();if hasCopy{return false}}
+        if managed {disableProxy();if managed{return false}}
         quitting=true;timer?.invalidate()
         if process.isRunning {send("quit");try? input.fileHandleForWriting.close()}
         return true

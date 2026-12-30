@@ -1,1 +1,3 @@
 PyYAML==6.0.4
+certifi==2026.11.20
+PyInstaller==6.22.3

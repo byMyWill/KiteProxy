@@ -1,74 +1,74 @@
-# 开发与测试
+# 构建和测试
 
-[返回首页](../README.md) · [部署与恢复](deployment.md)
+[首页](../README.md) · [安装与使用](deployment.md)
 
-在当前仓库根目录编辑和构建。所有脚本都从自身位置定位项目，不依赖旧的源码目录。开发机上已有代理运行时，使用离线测试和模拟截图即可，不要启动 `Sources/main.swift`、直接运行 `Sources/bridge.py` 或打开第二个应用包。
+## 构建独立应用
+
+使用 Apple Silicon Mac、Apple 命令行开发工具、支持动态库和 venv 的 Python 3.13。已验证环境为 macOS 27、Swift 6.4.2 和 Python 3.13.18。首次构建需要访问 PyPI 和 GitHub。
+
+```sh
+git clone https://github.com/byMyWill/KiteProxy.git
+cd KiteProxy
+python3 -m venv .venv
+.venv/bin/python3 -m pip install -r requirements.txt
+bash build.command
+bash Tests/run.sh
+bash Tools/package.sh
+```
+
+| 输出 | 用途 |
+| --- | --- |
+| `dist/0.2.0/KiteProxy.app` | 可直接复制到目标 Mac 的完整应用包 |
+| `dist/KiteProxy-0.2.0-arm64.dmg` | 包含应用和 Applications 快捷方式的磁盘镜像 |
+| `.build/` | Swift 缓存、打包中间文件、下载的内核和许可证 |
+
+[构建脚本](../build.command)将 Swift 部署目标设为 macOS 14，并从 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36) 下载 darwin-arm64 版本。解压前校验 SHA-256。缓存校验失败时请移走损坏的下载文件再试。升级内核需要同步更新版本、校验值、许可证来源和订阅请求标识。
+
+PyInstaller 将 Python、PyYAML、certifi 和管理程序封装为 `KiteBridge`。应用内的 `Contents/MacOS/` 保存 Swift 主程序、KiteBridge 和 Mihomo，`Contents/Resources/Licenses/` 保存第三方许可证和内核来源。构建脚本执行本地 ad hoc 签名和嵌套签名验证。本仓库仅提交源码、构建脚本和文档，安装包在本地生成。
+
+构建和测试不会启动桌面应用。若正在直接使用默认输出目录中的应用，请指定新目录防止覆盖。打包脚本使用默认版本目录，只有使用默认构建路径时才运行。
+
+```sh
+out="$(mktemp -d "$PWD/.build-next.XXXXXX")"
+bash build.command "$out"
+bash Tests/run.sh "$out/KiteProxy.app"
+```
 
 ## 代码路径
 
 | 文件 | 职责 |
 | --- | --- |
-| [main.swift](../Sources/main.swift) | 创建窗口和菜单栏，在退出前协调恢复与关闭。 |
-| [View.swift](../Sources/View.swift) | 显示节点、订阅和连接设置，处理用户操作。 |
-| [Model.swift](../Sources/Model.swift) | 启动 Python 子进程，解码状态，筛选、排序并计算推荐节点。 |
-| [System.swift](../Sources/System.swift) | 读取系统代理，备份和还原网络服务配置，检测外部更改。 |
-| [bridge.py](../Sources/bridge.py) | 导入 Verge、校验配置、管理 Mihomo、执行测速与订阅更新。 |
-| [build.command](../build.command) | 收集 PyYAML 源文件和许可证，生成图标、编译 Swift、打包及临时签名。 |
+| [main.swift](../Sources/main.swift) | 窗口、菜单栏、正常退出 |
+| [View.swift](../Sources/View.swift) | 概览、订阅、分流规则与连接设置 |
+| [Model.swift](../Sources/Model.swift) | 部署包内进程的启动和通信、界面状态、刷新网络后应用代理 |
+| [System.swift](../Sources/System.swift) | 查找主网络服务、检查冲突、设置或关闭轻舟代理 |
+| [subscriptions.py](../Sources/subscriptions.py) | HTTPS、套餐元数据、YAML、分享链接和本地规则编译 |
+| [bridge.py](../Sources/bridge.py) | 实例锁、订阅持久化、内核校验、重载和测速 |
 
-启动时，Swift 运行 `/usr/bin/python3 -IBS` 加载包内管理程序。两端通过标准输入输出逐行交换 UTF-8 JSON。请求包含 `action` 和 `value`，响应是界面状态快照。快照会显示节点名和订阅标题，不能直接用作公开日志。
+Swift 通过标准输入输出与 KiteBridge 逐行交换 UTF-8 JSON。添加订阅时请求中含有私密链接，不要记录请求正文。响应包含展示所需的节点名和套餐信息，不回传订阅地址和节点密码。管理程序使用随机回环控制端口及随机令牌管理 Mihomo。主混合端口为 17897。测速独立使用临时内核。
 
-管理程序先获取用户目录的独占锁，再校验内核。没有 `profiles.json` 时才自动导入。主内核提供固定的本机混合端口 17897，控制接口使用随机回环端口和随机令牌。测速使用临时内核和临时端口，不切换主节点。系统代理的修改和恢复由 Swift 单独处理。
+订阅或规则变更先构造候选配置，运行内核预检，通过后重载并写入本地文件。若新内核启动失败，会尝试重新启动旧配置。手动刷新则复用现有配置，直接重启内核以重建连接。
 
 ## 离线验证
 
-先按[构建与验证](deployment.md#构建与验证)创建虚拟环境。以下命令会在本仓库生成应用包，建议只从个人应用目录运行日常使用的版本，避免与构建输出重叠。
+`bash Tests/run.sh` 依次进行签名检查、[Python 单元测试](../Tests/test_bridge.py)、[Swift 内存测试](../Tests/route.swift) 和包内自测。包内自测在临时目录内分配随机回环端口，使用虚构节点、内置解析器和真实 Mihomo。验证规则加载、进程更替、节点保留，并通过刷新后的代理访问本机临时 HTTP 服务。该测试需要本机套接字权限，无需真实订阅。
 
 ```sh
-PYTHON="$PWD/.venv/bin/python3" bash build.command
-bash Tests/run.sh
-```
-
-- [Python 测试](../Tests/test_bridge.py)通过系统 Python 导入**刚打包的**管理程序和 PyYAML。修改 `Sources/bridge.py` 后要先重建。测试使用虚构配置、临时目录和模拟调用，不访问订阅服务器。
-- [Swift 测试](../Tests/route.swift)在内存中验证空设置、自定义例外和已有代理的往返恢复，检查外部更改能否被识别。不调用 `SystemRoute.write`。
-- 单独调试 Python 逻辑可运行 `.venv/bin/python3 -B Tests/test_bridge.py`，此时直接导入源码。包内依赖和签名仍需完整测试覆盖。
-
-## 更新截图
-
-在有图形会话的 Mac 上，从仓库根目录运行以下脚本。
-
-```sh
+.venv/bin/python3 -B Tests/test_bridge.py
+dist/0.2.0/KiteProxy.app/Contents/MacOS/KiteBridge --self-test
 bash Tools/screenshots.sh
-git diff --stat -- docs/screenshots
 ```
 
-[渲染工具](../Tools/Screenshots.swift)构建真实的 `MainScreen`，以演示数据覆盖界面状态，使用浅色外观离屏生成两倍分辨率 PNG。它不链接应用入口，不调用 `Model.launch()`，也不需要启动内核。日期和时间随渲染环境变化。
+只运行 Python 测试不会检查打包结果。修改 Python 代码后需要重新构建。截图脚本在图形会话中使用虚构数据渲染四个页面，不启动管理程序或内核。
 
-| 文件 | 检查内容 |
-| --- | --- |
-| [overview.png](screenshots/overview.png) | 选中与推荐节点不同，八行完整可见，未深测项显示占位符。 |
-| [profiles.png](screenshots/profiles.png) | 日常网络与备用线路的额度、日期、操作按钮可见。 |
-| [settings.png](screenshots/settings.png) | 四项模拟验证结果、代理恢复和测速说明可见。 |
+系统代理写入仅对字典变换做自动化验证。如需实机测试，请使用可中断的测试网络，分别核对关闭状态、开启后跨服务刷新、其他代理冲突、授权失败和正常退出。不要在正在提供网络的旧版旁启动新应用。
 
-所有图片底部均应显示「演示数据 · 未连接真实订阅」。更换图标时运行构建脚本，再将 `.build/Kite.iconset/icon_128x128@2x.png` 复制为 `docs/icon.png`。
+## 数据文件
 
-## 订阅兼容范围
+`~/Library/Application Support/KiteProxy/` 为私有数据目录。配置文件由管理程序以 0600 权限原子写入，未加密。不要把以下文件加入仓库或反馈附件。
 
-- 导入需包含 `proxies`、`proxy-groups` 和 `rules`。基础配置检查上限为 500 个节点、150000 条规则。测速单轮另有 80 个节点的限制。
-- 节点类型允许 `vless`、`vmess`、`trojan`、`ss`、`anytls`、`hysteria2`、`tuic`、`socks5` 和 `http`。具体参数仍须通过本机内核预检。
-- 策略组允许 `select`、`fallback`、`url-test` 和 `load-balance`，不支持通过 `use` 引用外部集合。界面使用首个直接包含可用节点的 `select` 组，列表数量可能少于订阅总数。
-- 手动更新直连 HTTPS 地址，拒绝重定向，最多读取 4 MiB 有效订阅内容。更新会应用本地规则增删，原选中节点消失时取消。重新导入会以 Verge 的配置替换本地副本。
-- 自定义脚本、外部规则提供器、外部插件和部分证书或文件引用不在支持范围内。不要将含真实凭据的订阅作为测试夹具。
-
-## 本地数据
-
-应用数据位于当前用户的 `~/Library/Application Support/KiteProxy/`。管理程序将目录权限设为 `0700`，通过 `private()` 写入的配置权限为 `0600`。这些文件没有加密。
-
-| 文件 | 用途 |
-| --- | --- |
-| `profiles.json`、`previous.json` | 当前配置和最近一次订阅操作前的副本，含明文订阅地址及节点凭据。 |
-| `scores.json` | 按订阅和节点保存的测速结果。 |
-| `restore.plist` | 接管前的网络服务标识和代理配置。恢复前请保留。 |
-| `mihomo`、`Country.mmdb` | 从本机复制的独立内核和地理数据库。 |
-| `.lock`、`run-*.json`、`probe-*/` | 实例锁、临时内核与测速配置。临时配置也可能包含凭据。 |
-
-提交前检查 `git status --short`、`git diff --cached --stat` 和 `git diff --cached --check`。仅提交源码、测试、构建脚本、文档和演示图片。请勿上传数据目录、系统代理输出、应用包、真实节点列表或含有订阅参数的错误日志。
+- `library.json` 保存订阅、节点、模式和自定义规则。仅在文件不存在时尝试读取旧版轻舟的 `profiles.json`。
+- `measurements.json` 保存测速记录。刷新网络时清空。
+- `network-service` 只记录轻舟开启系统代理时的网络服务标识。正常关闭后删除。
+- `.lock` 是实例锁。临时配置 `run-*.json` 和 `probe-*/` 也可能包含节点凭据。
+- 旧版配置、备份和旧内核不会随升级自动删除。移除新版订阅不清理旧版备份。

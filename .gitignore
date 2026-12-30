@@ -22,3 +22,6 @@ mihomo
 *.pem
 *.key
 *.p12
+
+network-service
+*.dmg
